@@ -48,6 +48,88 @@ case " $declared " in
     ;;
 esac
 
+# MERGED SHARD REPORTS. A suite split across machines with vitest's own sharding
+# (each machine runs `vitest run --shard=i/N --reporter=blob` with the declared
+# coverage flags) is judged here as ONE run: when TYPESCRIPT_TOOLCHAIN_MERGE_REPORTS
+# names a directory holding those blob reports, the declared command runs with
+# `--merge-reports=<dir>` in place of `run`. vitest then writes the one report and
+# the one coverage summary from the shards' results and runs no test. Before the
+# merged report is kept, its test files must be exactly the files
+# `vitest list --filesOnly` finds here: a missing shard, an extra one, or a shard of
+# another tree fails the run loud instead of passing with fewer tests. The gate
+# scope is not used: the shards ran the whole suite, so the decision is full.
+merge_dir=${TYPESCRIPT_TOOLCHAIN_MERGE_REPORTS:-}
+unset TYPESCRIPT_TOOLCHAIN_MERGE_REPORTS
+if [ -n "$merge_dir" ]; then
+  unset BACKSTOP_SCOPE_MODE BACKSTOP_SCOPE_FILE
+  case $merge_dir in
+    *[[:space:]]*)
+      echo "typescript-toolchain test-produce: the merge directory must not contain whitespace" >&2
+      exit 2
+      ;;
+  esac
+  if [ ! -d "$merge_dir" ]; then
+    echo "typescript-toolchain test-produce: TYPESCRIPT_TOOLCHAIN_MERGE_REPORTS is not a directory" >&2
+    exit 2
+  fi
+  shards=$(find "$merge_dir" -type f | wc -l | tr -d ' ')
+  if [ "$shards" -eq 0 ]; then
+    echo "typescript-toolchain test-produce: no shard reports in the merge directory" >&2
+    exit 2
+  fi
+  mkdir -p "$out_dir" .backstop
+  rm -f "$summary" "$results"
+  listed=$(mktemp)
+  found=$(mktemp)
+  trap 'rm -f "$listed" "$found"' EXIT INT TERM
+  set -f
+  set --
+  filters=
+  for t in $declared; do
+    if [ "$t" = run ]; then
+      set -- "$@" "--merge-reports=$merge_dir"
+    else
+      set -- "$@" "$t"
+      case $t in --exclude=*|--passWithNoTests) filters="$filters $t" ;; esac
+    fi
+  done
+  echo "typescript-toolchain test-produce: merged ($shards shard reports)" >&2
+  npx "$@"
+  status=$?
+  # shellcheck disable=SC2086 # filter tokens hold no whitespace.
+  if ! npx --no-install vitest list --filesOnly --json="$listed" $filters > /dev/null; then
+    echo "typescript-toolchain test-produce: vitest list failed; the merged report is not kept" >&2
+    rm -f "$results" "$summary"
+    exit 3
+  fi
+  set +f
+  root="$PWD/"
+  jq -r --arg root "$root" '[.[].file | ltrimstr($root)] | unique | .[]' "$listed" > "$listed.expected"
+  if [ ! -f "$results" ] || ! jq -r --arg root "$root" '[(.testResults // [])[].name | ltrimstr($root)] | unique | .[]' "$results" > "$found"; then
+    echo "typescript-toolchain test-produce: the merge wrote no readable report" >&2
+    rm -f "$results" "$summary" "$listed.expected"
+    exit 3
+  fi
+  if ! cmp -s "$listed.expected" "$found"; then
+    echo "typescript-toolchain test-produce: the shard reports do not cover exactly this project's test files; the merged report is not kept" >&2
+    diff "$listed.expected" "$found" | head -20 >&2
+    rm -f "$results" "$summary" "$listed.expected"
+    exit 3
+  fi
+  rm -f "$listed.expected"
+  selected=$(jq '(.testResults // []) | length' "$results")
+  if jq --argjson selected "$selected" --argjson shards "$shards" \
+    '. + {backstopScope: {mode: "full", reason: ("merged from " + ($shards | tostring) + " shard reports"), testFiles: $selected, shardReports: $shards}}' \
+    "$results" > "$results.tmp"; then
+    mv "$results.tmp" "$results"
+  else
+    rm -f "$results.tmp" "$results" "$summary"
+    exit 3
+  fi
+  [ -f "$summary" ] && touch "$summary"
+  exit "$status"
+fi
+
 decision_file=$(mktemp)
 trap 'rm -f "$decision_file"' EXIT INT TERM
 if ! node "$pack_dir/scripts/test-select.mjs" "$PWD" "${BACKSTOP_SCOPE_MODE:-}" "${BACKSTOP_SCOPE_FILE:-}" > "$decision_file"; then

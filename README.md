@@ -265,3 +265,22 @@ but a changed **source** file that tests reach only that way (for example a
 selects nothing on its own. Declare those with `full` or `map`. A newly added
 module that changes how an existing import resolves (for example a new
 `index.ts` beside an existing file of the same name) is not detected.
+
+## Merging sharded runs (split across machines)
+
+A suite split across machines with vitest's own sharding can be judged as one
+gate. Each machine runs the declared `ts-test` command with `--reporter=blob`,
+`--outputFile=<its blob file>` and `--shard=i/N` (the coverage flags unchanged,
+so each blob carries coverage). Copy every blob into one directory on the
+machine that runs the gate, and set `TYPESCRIPT_TOOLCHAIN_MERGE_REPORTS` to that
+directory (no whitespace in the path) for `backstop gate`.
+
+The test step then runs the declared command with `--merge-reports=<dir>` in
+place of `run`: vitest writes the one JSON report and the one coverage summary
+from the blobs and runs no test, so the coverage engine reuses them. Before the
+merged report is kept, its test files must be exactly the files
+`vitest list --filesOnly` finds in the project. A missing shard, an extra one or
+a shard of another tree fails the run, with no report, instead of passing with
+fewer tests. The run is recorded as `backstopScope.mode: full` with
+`shardReports: <count>`; the gate scope is not used. An empty or missing
+directory fails the run.

@@ -686,6 +686,86 @@ fi
 gitp reset -q --hard "$base_sha"
 rm -rf "$scope_config" "$proj/tests/standalone.test.ts" "$proj/docs" "$proj/README.md" "$results" "$proj/.backstop/ts-coverage" "$proj/.gitignore"
 
+# --- 7. merged shard reports -------------------------------------------------------------
+# Two machines' worth of vitest shards (the declared command with the blob reporter
+# and --shard=i/2), judged as one run through TYPESCRIPT_TOOLCHAIN_MERGE_REPORTS.
+cat > "$proj/tests/second.test.ts" <<'TS'
+import { expect, it } from 'vitest'
+
+it('is the second shard file', () => {
+  expect(2 * 2).toBe(4)
+})
+TS
+blobs="$work/blobs"
+# shard_blob <i>: shard i of 2 into $blobs/blob-<i>.json.
+shard_blob() {
+  (
+    cd "$proj" || exit 2
+    set -f
+    set --
+    for t in $(echo "$test_cmd" | cut -d ' ' -f 2-); do
+      case $t in
+        --reporter=json) set -- "$@" --reporter=blob ;;
+        --outputFile=*) set -- "$@" "--outputFile=$blobs/blob-$shard_i.json" ;;
+        *) set -- "$@" "$t" ;;
+      esac
+    done
+    npx "$@" "--shard=$shard_i/2"
+  ) > "$work/shard.out" 2>&1
+}
+# produce_merged <dir>: the producer as core runs it, merging the reports in <dir>.
+produce_merged() {
+  rm -f "$results" "$cov_summary"
+  merge_from=$1
+  (
+    cd "$proj" || exit 2
+    set -f
+    set -- $(echo "$test_cmd" | cut -d ' ' -f 2-)
+    BACKSTOP_SCOPE_MODE=all TYPESCRIPT_TOOLCHAIN_MERGE_REPORTS=$merge_from "$installed/scripts/test-produce.sh" "$@"
+  ) > "$work/produce.out" 2>&1
+  produce_status=$?
+}
+rm -rf "$blobs"
+mkdir -p "$blobs"
+shard_i=1
+shard_blob
+shard_i=2
+shard_blob
+blob_count=$(find "$blobs" -type f | wc -l | tr -d ' ')
+if [ "$blob_count" -eq 2 ]; then
+  pass "merge: two vitest shards wrote two blob reports"
+else
+  fail "merge: the shards wrote $blob_count blob report(s), want 2 ($(tail -c 300 "$work/shard.out"))"
+fi
+produce_merged "$blobs"
+if [ "$produce_status" -eq 0 ] \
+  && jq -e '.backstopScope.mode == "full" and .backstopScope.shardReports == 2 and (.testResults | length) == 2 and .backstopScope.testFiles == 2 and .success == true' "$results" >/dev/null 2>&1; then
+  pass "merge: two shard reports merge into one full report of both test files"
+else
+  fail "merge: merged run exited $produce_status ($(tail -c 400 "$work/produce.out"))"
+fi
+if [ -f "$cov_summary" ] && [ ! "$cov_summary" -ot "$results" ] && jq -e '.total.statements.total > 0' "$cov_summary" >/dev/null 2>&1; then
+  pass "merge: the merged coverage summary is written and fresh for the coverage engine"
+else
+  fail "merge: no fresh merged coverage summary"
+fi
+mkdir -p "$work/one-blob"
+cp "$(find "$blobs" -type f | sort | head -n 1)" "$work/one-blob/"
+produce_merged "$work/one-blob"
+if [ "$produce_status" -ne 0 ] && [ ! -f "$results" ] && grep -q 'do not cover exactly' "$work/produce.out"; then
+  pass "merge: a missing shard fails the run and keeps no report"
+else
+  fail "merge: a missing shard exited $produce_status ($(tail -c 300 "$work/produce.out"))"
+fi
+mkdir -p "$work/no-blob"
+produce_merged "$work/no-blob"
+if [ "$produce_status" -ne 0 ] && [ ! -f "$results" ]; then
+  pass "merge: an empty merge directory fails the run"
+else
+  fail "merge: an empty merge directory exited $produce_status"
+fi
+rm -rf "$blobs" "$work/one-blob" "$work/no-blob" "$proj/tests/second.test.ts" "$results" "$proj/.backstop/ts-coverage"
+
 # --- 5. gate (optional) ---------------------------------------------------------------
 if [ -n "$backstop_bin" ]; then
   # Install through backstop itself so backstop.lock is real (the copy above has none).
