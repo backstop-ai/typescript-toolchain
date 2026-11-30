@@ -1,5 +1,5 @@
 name: backstop-ai/typescript-toolchain
-version: "1.4.0"
+version: "1.4.1"
 language: typescript
 archetype: enforcement
 description: >

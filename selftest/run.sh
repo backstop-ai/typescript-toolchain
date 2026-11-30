@@ -544,6 +544,15 @@ if [ "$(scope_mode)" = none ] && [ "$(ran)" = "" ] && [ "$(warnings)" -eq 1 ] &&
 else
   fail "selection: empty-scope run was $(scope_mode) over [$(ran)]: $(scope_reason)"
 fi
+# The converter must compile on the oldest jq this pack supports (Debian 12's 1.6). Test its own exit status:
+# jq 1.6's -e exits 0 on empty input, so piping a failed convert into `jq -e` would pass.
+if printf '%s' '{"testResults":[],"backstopScope":{"mode":"none","reason":"selftest","testFiles":0}}' \
+    | sh "$pack_dir/scripts/test-to-sarif.sh" > "$work/none.sarif" 2> "$work/none.err" \
+  && [ "$(jq '[.runs[0].results[] | select(.ruleId == "vitest-diff-scoped")] | length' "$work/none.sarif")" = 1 ]; then
+  pass "convert: test-to-sarif compiles and warns on a none-mode report under $(jq --version)"
+else
+  fail "convert: test-to-sarif under $(jq --version): $(tail -c 300 "$work/none.err")"
+fi
 mkdir -p "$proj/docs" && echo notes > "$proj/docs/notes.md"
 expect_mode none "an ignored path alone runs nothing" docs/notes.md
 expect_mode none "a deleted test file alone runs nothing" tests/gone.test.ts

@@ -23,7 +23,7 @@ jq -c -s '
   (.[0] // {}) as $report
   | {
       version: "2.1.0",
-      runs: [ { results: [
+      runs: [ { results: ([
         ($report.testResults // [])[]
         | select(.status == "failed")
         | .name as $file
@@ -64,6 +64,6 @@ jq -c -s '
             } } ]
           } ]
           else [] end
-      ) } ]
+      )) } ]
     }
 '
